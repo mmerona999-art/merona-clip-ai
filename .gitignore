@@ -1,11 +1,1 @@
-__pycache__/
-.venv/
-venv/
-.streamlit/secrets.toml
-downloads/
-outputs/
-*.mp4
-*.mov
-*.mkv
-*.webm
-.DS_Store
+__pycache__/\n.venv/\nvenv/\n.streamlit/secrets.toml\ndownloads/\noutputs/\ncaptions/\n*.mp4\n*.vtt\n*.srt\n
