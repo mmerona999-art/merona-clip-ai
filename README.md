@@ -1,20 +1,22 @@
-# MERONA CLIP AI v0.2
+# MERONA CLIP AI v0.3
 
-Prototype lokal untuk mengambil subtitle yang tersedia, meranking kandidat momen dari teks, memilih klip secara manual, dan mengekspor beberapa MP4 vertikal.
+Versi ini mencoba membuat klip secara otomatis setelah tombol **Analisis & buat semua klip otomatis** ditekan.
 
-## Install (Windows)
-Python 3.11/3.12 64-bit:
-```bash
-python -m venv .venv
-.venv\Scripts\activate
-python -m pip install --upgrade pip
-pip install -r requirements.txt
-streamlit run app.py
-```
+## Fitur
+- Link YouTube atau upload video lokal.
+- Mengambil subtitle YouTube jika tersedia; bisa upload VTT/SRT sendiri.
+- Ranking momen berbasis heuristik teks sederhana.
+- Memilih hingga 3, 5, atau 8 kandidat tanpa memilih timestamp satu per satu.
+- Memotong otomatis menjadi MP4 vertikal 9:16.
+- Preview dan tombol unduh per klip.
 
-## Catatan
-- Versi ini masih prototipe lokal, belum website multi-user online.
-- Ranking kandidat adalah heuristik teks subtitle, bukan AI semantik atau jaminan viral.
-- RAM 4 GB: unduhan 30–90 menit dan ekspor dapat lama serta memerlukan ruang disk. Tutup aplikasi lain.
-- YouTube mungkin membatasi akses atau subtitle. Gunakan video yang kamu miliki atau punya izin untuk mengolahnya.
-- Jangan upload video, subtitle privat, cookie, token, atau kredensial ke GitHub.
+## Deploy Streamlit
+- Repository: `mmerona999-art/merona-clip-ai`
+- Branch: `main`
+- Main file path: `app.py`
+
+## Catatan penting
+- Ranking bukan model AI semantik dan tidak menjamin klip viral.
+- Subtitle harus tersedia atau diunggah sendiri.
+- Unduhan YouTube bisa dibatasi oleh YouTube/akses hosting. Gunakan video yang kamu miliki atau punya izin untuk diproses.
+- Untuk video panjang, proses dapat memerlukan waktu dan ruang penyimpanan. Streamlit Cloud memiliki batas sumber daya.

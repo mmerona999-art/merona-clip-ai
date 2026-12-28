@@ -1,1 +1,4 @@
-__pycache__/\n.venv/\nvenv/\n.streamlit/secrets.toml\ndownloads/\noutputs/\ncaptions/\n*.mp4\n*.vtt\n*.srt\n
+.venv/
+__pycache__/
+*.pyc
+.streamlit/secrets.toml
