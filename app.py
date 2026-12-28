@@ -1,265 +1,203 @@
 import os
 import re
-import glob
 import tempfile
-import subprocess
 from pathlib import Path
 
 import streamlit as st
-import yt_dlp
 import imageio_ffmpeg
 from faster_whisper import WhisperModel
+from yt_dlp import YoutubeDL
 
-st.set_page_config(page_title="MERONA CLIP AI", page_icon="✂️", layout="wide")
-st.title("✂️ MERONA CLIP AI")
-st.caption("v0.4 · Analisis audio langsung, tanpa mengambil subtitle YouTube.")
+APP_TITLE = "MERONA CLIP AI"
+st.set_page_config(page_title=APP_TITLE, page_icon="🎬", layout="wide")
 
-st.info(
-    "Masukkan link YouTube atau unggah video. Aplikasi mengambil audio dari video, "
-    "mengenali percakapan dengan Whisper Tiny, memilih momen secara otomatis, "
-    "lalu membuat klip MP4 vertikal. Tidak ada pengambilan atau upload subtitle."
-)
+def safe_name(value: str) -> str:
+    value = re.sub(r"[^a-zA-Z0-9_-]+", "_", value or "video")
+    return value[:60] or "video"
 
-url = st.text_input("Link video YouTube", placeholder="https://www.youtube.com/watch?v=...")
-uploaded_video = st.file_uploader("Atau unggah video sendiri", type=["mp4", "mov", "mkv", "webm"])
-clip_len = st.selectbox("Durasi setiap klip (detik)", [30, 40, 45, 60], index=2)
-max_clips = st.selectbox("Jumlah klip otomatis", [3, 5, 8], index=1)
-language_choice = st.selectbox(
-    "Bahasa percakapan",
-    ["Deteksi otomatis", "Indonesia", "English"],
-    index=0,
-    help="Pilih Deteksi otomatis jika video mencampur bahasa atau kamu tidak yakin."
-)
-
-HOOKS = {
-    "ternyata", "rahasia", "gila", "serius", "mengejutkan", "akhirnya", "kenapa",
-    "bagaimana", "percaya", "parah", "lucu", "kocak", "marah", "hebat", "terbaik",
-    "terburuk", "menang", "kalah", "juara", "wow", "actually", "secret", "crazy",
-    "seriously", "shocking", "finally", "why", "how", "believe", "funny", "amazing",
-    "worst", "best", "winner", "fail"
-}
-
-def run_command(cmd):
-    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    if result.returncode != 0:
-        raise RuntimeError((result.stderr or "Perintah media gagal.")[-1800:])
-    return result
-
-def get_video_info(url):
-    opts = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True}
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        return ydl.extract_info(url, download=False)
-
-def download_source(url, workdir):
-    out = os.path.join(workdir, "source.%(ext)s")
+def download_source(url: str, workdir: str) -> str:
+    """Download video using yt-dlp + EJS JavaScript challenge support."""
+    output = os.path.join(workdir, "source.%(ext)s")
     opts = {
-        "format": "best[height<=480][ext=mp4]/best[height<=480]/best",
-        "outtmpl": out,
-        "quiet": True,
-        "no_warnings": True,
+        # Allow separate video/audio streams and fall back to a combined format.
+        "format": "bestvideo*+bestaudio/best",
+        "outtmpl": output,
         "merge_output_format": "mp4",
         "noplaylist": True,
+        "quiet": True,
+        "no_warnings": False,
         "retries": 3,
         "fragment_retries": 3,
+        "socket_timeout": 30,
+        "extractor_retries": 3,
+        # yt-dlp uses the installed Deno runtime for YouTube JS challenges.
+        "js_runtimes": {"deno": {}},
+        # EJS scripts are installed through yt-dlp[default]; GitHub is a fallback.
+        "remote_components": ["ejs:github"],
     }
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        ydl.download([url])
+    with YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=True)
     candidates = [
-        p for p in glob.glob(os.path.join(workdir, "source.*"))
-        if p.lower().endswith((".mp4", ".mkv", ".webm", ".mov"))
+        p for p in Path(workdir).glob("source.*")
+        if p.is_file() and p.suffix.lower() not in {".part", ".ytdl", ".json"}
     ]
     if not candidates:
-        raise RuntimeError("Video sumber tidak berhasil diunduh. Coba unggah file video langsung.")
-    return candidates[0]
+        raise RuntimeError("Video selesai diproses yt-dlp tetapi file hasil unduhan tidak ditemukan.")
+    # Prefer the merged MP4 when present.
+    candidates.sort(key=lambda p: (p.suffix.lower() == ".mp4", p.stat().st_size), reverse=True)
+    return str(candidates[0])
 
-def get_media_duration(ffmpeg, source):
-    result = subprocess.run(
-        [ffmpeg, "-i", source],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-    )
-    match = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", result.stderr or "")
-    if not match:
-        return 0.0
-    hours, minutes, seconds = match.groups()
-    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+def extract_audio(video_path: str, wav_path: str):
+    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    import subprocess
+    cmd = [
+        ffmpeg, "-y", "-i", video_path, "-vn", "-ac", "1",
+        "-ar", "16000", "-c:a", "pcm_s16le", wav_path
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError("Gagal mengekstrak audio: " + (result.stderr[-1800:] or "ffmpeg error"))
 
-def extract_audio(ffmpeg, source, wav_path):
-    run_command([
-        ffmpeg, "-y", "-i", source, "-vn", "-ac", "1", "-ar", "16000",
-        "-c:a", "pcm_s16le", wav_path
-    ])
-
-@st.cache_resource(show_spinner=False)
-def load_whisper_model():
-    # Model tiny berjalan di CPU dengan kuantisasi int8 agar lebih ringan.
-    return WhisperModel("tiny", device="cpu", compute_type="int8")
-
-def transcribe_audio(wav_path, language_choice):
-    model = load_whisper_model()
-    language = {"Indonesia": "id", "English": "en"}.get(language_choice)
-    segments, info = model.transcribe(
-        wav_path,
-        language=language,
-        beam_size=1,
-        vad_filter=True,
-        vad_parameters={"min_silence_duration_ms": 500},
-        condition_on_previous_text=False,
-    )
-    transcript = []
-    for segment in segments:
-        text = re.sub(r"\s+", " ", segment.text).strip()
+def transcribe_audio(wav_path: str, language_choice: str):
+    model = WhisperModel("tiny", device="cpu", compute_type="int8")
+    language = None if language_choice == "Otomatis" else ("id" if language_choice == "Indonesia" else "en")
+    segments, info = model.transcribe(wav_path, language=language, vad_filter=True)
+    rows = []
+    for seg in segments:
+        text = (seg.text or "").strip()
         if text:
-            transcript.append({
-                "start": float(segment.start),
-                "end": float(segment.end),
-                "text": text,
-                "confidence": max(0.0, min(1.0, 1.0 - float(segment.no_speech_prob))),
-            })
-    return transcript, info
+            rows.append({"start": float(seg.start), "end": float(seg.end), "text": text})
+    return rows, info
 
-def rank_windows(segments, duration, length, limit):
-    if not segments or duration <= 0:
-        return []
-    step = max(8, length // 3)
+def rank_windows(segments, duration, clip_length, count):
+    if duration <= clip_length:
+        return [(0.0, duration)]
+    # Score windows by speech density and attention-grabbing phrases.
+    cues = ("ternyata", "rahasia", "penting", "menarik", "luar biasa", "kenapa",
+            "bagaimana", "akhirnya", "masalah", "solusi", "wow", "important",
+            "secret", "finally", "amazing", "why", "how", "the truth")
+    step = max(8, clip_length // 3)
     candidates = []
-    start = 0.0
-    while start < max(1.0, duration - 3):
-        end = min(start + length, duration)
-        relevant = [s for s in segments if start <= s["start"] < end]
-        words = re.findall(
-            r"\b[\wÀ-ÿ]+\b",
-            " ".join(s["text"] for s in relevant).lower()
-        )
-        if len(words) >= 8:
-            unique_ratio = len(set(words)) / max(1, len(words))
-            hook_count = sum(1 for word in words if word in HOOKS)
-            punctuation = sum(s["text"].count(ch) for s in relevant for ch in "?!")
-            confidence = sum(s["confidence"] for s in relevant) / len(relevant)
-            speech_seconds = sum(max(0.0, min(s["end"], end) - max(s["start"], start)) for s in relevant)
-            speech_density = min(1.0, speech_seconds / max(1.0, end - start))
-            # Ranking heuristik atas hasil pengenalan audio; bukan jaminan viral.
-            score = (
-                min(len(words), 220) * 0.10
-                + hook_count * 2.0
-                + punctuation * 0.7
-                + unique_ratio * 7.0
-                + confidence * 5.0
-                + speech_density * 8.0
-            )
-            candidates.append({
-                "start": start,
-                "end": end,
-                "score": round(score, 2),
-                "words": len(words),
-            })
-        start += step
-
-    candidates.sort(key=lambda item: item["score"], reverse=True)
+    for start in range(0, max(1, int(duration - clip_length) + 1), step):
+        end = min(duration, start + clip_length)
+        relevant = [s for s in segments if s["end"] > start and s["start"] < end]
+        words = sum(len(s["text"].split()) for s in relevant)
+        cue_hits = sum(1 for s in relevant if any(c in s["text"].lower() for c in cues))
+        speech = sum(max(0, min(s["end"], end) - max(s["start"], start)) for s in relevant)
+        score = words + cue_hits * 18 + speech * 0.8
+        candidates.append((score, float(start), float(end)))
+    candidates.sort(reverse=True)
     chosen = []
-    for candidate in candidates:
-        if all(
-            candidate["end"] <= item["start"] or candidate["start"] >= item["end"]
-            for item in chosen
-        ):
-            chosen.append(candidate)
-        if len(chosen) >= limit:
+    min_gap = clip_length * 0.55
+    for _, start, end in candidates:
+        if all(abs(start - old[0]) >= min_gap for old in chosen):
+            chosen.append((start, end))
+        if len(chosen) >= count:
             break
-    return sorted(chosen, key=lambda item: item["start"])
+    if not chosen:
+        chosen = [(0.0, min(duration, clip_length))]
+    return sorted(chosen)
 
-def cut_clip(ffmpeg, source, output, start, duration):
-    vf = "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280"
-    run_command([
-        ffmpeg, "-y", "-ss", str(start), "-i", source, "-t", str(duration),
-        "-vf", vf, "-c:v", "libx264", "-preset", "ultrafast", "-crf", "25",
+def make_clip(source, output, start, length):
+    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    import subprocess
+    cmd = [
+        ffmpeg, "-y", "-ss", str(start), "-i", source, "-t", str(length),
+        "-vf", "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280",
+        "-r", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
         "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", output
-    ])
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError("Gagal membuat klip: " + (result.stderr[-1800:] or "ffmpeg error"))
 
-if st.button("🚀 Analisis audio & buat semua klip", type="primary", use_container_width=True):
-    if not url.strip() and uploaded_video is None:
-        st.error("Masukkan link YouTube atau unggah video terlebih dahulu.")
+st.title("🎬 MERONA CLIP AI")
+st.caption("Buat klip pendek vertikal dari video YouTube atau video milik sendiri. Transkripsi dibuat langsung dari audio dengan Whisper, bukan subtitle YouTube.")
+
+source_mode = st.radio("Sumber video", ["Link YouTube", "Upload video"], horizontal=True)
+youtube_url = ""
+uploaded = None
+if source_mode == "Link YouTube":
+    youtube_url = st.text_input("Link YouTube", placeholder="https://www.youtube.com/watch?v=...")
+else:
+    uploaded = st.file_uploader("Upload video", type=["mp4", "mov", "mkv", "webm"])
+
+c1, c2, c3 = st.columns(3)
+with c1:
+    clip_count = st.selectbox("Jumlah klip", [3, 5, 8], index=0)
+with c2:
+    clip_length = st.selectbox("Durasi tiap klip", [30, 40, 45, 60], index=2)
+with c3:
+    language = st.selectbox("Bahasa audio", ["Otomatis", "Indonesia", "English"])
+
+if st.button("🚀 Mulai buat klip", type="primary", use_container_width=True):
+    if source_mode == "Link YouTube" and not youtube_url.strip():
+        st.error("Masukkan link YouTube terlebih dahulu.")
+        st.stop()
+    if source_mode == "Upload video" and uploaded is None:
+        st.error("Pilih file video terlebih dahulu.")
         st.stop()
 
-    with tempfile.TemporaryDirectory() as workdir:
+    with st.spinner("Memproses video dan audio. Video panjang bisa membutuhkan waktu lebih lama..."):
         try:
-            ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
-            progress = st.progress(0, text="Menyiapkan video...")
-            source = None
-            duration = 0.0
+            with tempfile.TemporaryDirectory(prefix="merona_") as workdir:
+                if source_mode == "Link YouTube":
+                    status = st.status("Mengunduh video dari YouTube...", expanded=True)
+                    source = download_source(youtube_url.strip(), workdir)
+                    status.update(label="Video berhasil diunduh.", state="complete")
+                else:
+                    suffix = Path(uploaded.name).suffix or ".mp4"
+                    source = os.path.join(workdir, "uploaded" + suffix)
+                    with open(source, "wb") as f:
+                        f.write(uploaded.getbuffer())
 
-            if uploaded_video is not None:
-                source = os.path.join(workdir, Path(uploaded_video.name).name)
-                with open(source, "wb") as file:
-                    file.write(uploaded_video.getbuffer())
-                progress.progress(12, text="Video berhasil diunggah.")
-            else:
-                progress.progress(5, text="Memeriksa informasi video (tanpa mengambil subtitle)...")
-                info = get_video_info(url.strip())
-                duration = float(info.get("duration") or 0)
-                progress.progress(12, text="Mengunduh video sumber...")
-                source = download_source(url.strip(), workdir)
+                wav = os.path.join(workdir, "audio.wav")
+                extract_audio(source, wav)
+                st.write("Menganalisis audio dengan Whisper Tiny...")
+                segments, whisper_info = transcribe_audio(wav, language)
+                if not segments:
+                    st.error("Tidak ditemukan ucapan yang dapat ditranskripsikan.")
+                    st.stop()
 
-            actual_duration = get_media_duration(ffmpeg, source)
-            if actual_duration > 0:
-                duration = actual_duration
-
-            wav_path = os.path.join(workdir, "audio_16khz_mono.wav")
-            progress.progress(22, text="Mengambil audio langsung dari video...")
-            extract_audio(ffmpeg, source, wav_path)
-
-            progress.progress(30, text="Memuat Whisper Tiny (pertama kali dapat mengunduh model)...")
-            progress.progress(35, text="Mengenali percakapan dari audio. Proses bisa memerlukan waktu...")
-            segments, audio_info = transcribe_audio(wav_path, language_choice)
-            if not segments:
-                st.error("Tidak ditemukan percakapan yang bisa dikenali. Pastikan video memiliki audio yang jelas.")
-                st.stop()
-
-            if duration <= 0:
-                duration = max(segment["end"] for segment in segments)
-
-            progress.progress(65, text="Menganalisis hasil pengenalan audio dan memilih momen...")
-            clips = rank_windows(segments, duration, clip_len, max_clips)
-            if not clips:
-                st.error("Belum ditemukan cukup percakapan untuk membuat klip. Coba durasi klip yang lebih pendek.")
-                st.stop()
-
-            output_dir = os.path.join(workdir, "hasil_klip")
-            os.makedirs(output_dir, exist_ok=True)
-            results = []
-            for index, candidate in enumerate(clips, 1):
-                output = os.path.join(output_dir, f"MERONA_CLIP_{index:02d}.mp4")
-                actual_length = min(candidate["end"] - candidate["start"], duration - candidate["start"])
-                cut_clip(ffmpeg, source, output, candidate["start"], actual_length)
-                results.append((output, candidate))
-                progress.progress(
-                    65 + int(35 * index / len(clips)),
-                    text=f"Membuat klip {index} dari {len(clips)}..."
+                import subprocess
+                probe = subprocess.run(
+                    [imageio_ffmpeg.get_ffmpeg_exe(), "-i", source],
+                    capture_output=True, text=True
                 )
+                meta = probe.stderr
+                match = re.search(r"Duration: (\\d+):(\\d+):(\\d+(?:\\.\\d+)?)", meta)
+                if not match:
+                    raise RuntimeError("Tidak bisa membaca durasi video.")
+                duration = int(match.group(1))*3600 + int(match.group(2))*60 + float(match.group(3))
 
-            st.success(f"Selesai! {len(results)} klip MP4 berhasil dibuat.")
-            detected_language = getattr(audio_info, "language", None) or "tidak diketahui"
-            st.caption(f"Bahasa audio terdeteksi: {detected_language}. Analisis dilakukan dari audio video, bukan subtitle.")
-            for index, (path, candidate) in enumerate(results, 1):
-                mins, secs = divmod(int(candidate["start"]), 60)
-                st.markdown(
-                    f"**Klip {index} · mulai {mins:02d}:{secs:02d} · skor kandidat {candidate['score']}**"
-                )
-                st.video(path)
-                with open(path, "rb") as file:
+                windows = rank_windows(segments, duration, clip_length, clip_count)
+                results = []
+                for i, (start, end) in enumerate(windows, 1):
+                    out = os.path.join(workdir, f"merona_clip_{i:02d}.mp4")
+                    make_clip(source, out, start, end-start)
+                    results.append((i, start, end, Path(out).read_bytes()))
+
+                st.success(f"Berhasil membuat {len(results)} klip.")
+                st.caption(f"Bahasa terdeteksi: {getattr(whisper_info, 'language', 'tidak diketahui')}")
+                for i, start, end, data in results:
+                    st.subheader(f"Klip {i} · {int(start)}s–{int(end)}s")
+                    st.video(data)
                     st.download_button(
-                        f"⬇️ Unduh Klip {index}",
-                        data=file.read(),
-                        file_name=f"MERONA_CLIP_{index:02d}.mp4",
+                        f"⬇️ Download Klip {i}",
+                        data=data,
+                        file_name=f"merona_clip_{i:02d}.mp4",
                         mime="video/mp4",
-                        key=f"download_clip_{index}",
+                        key=f"download_{i}",
+                        use_container_width=True
                     )
-        except Exception as error:
-            st.error(f"Proses gagal: {error}")
-            st.caption(
-                "Catatan: Whisper Tiny perlu mengunduh model pada penggunaan pertama dan memerlukan CPU/RAM. "
-                "Jika unduhan YouTube dibatasi, unggah video yang kamu miliki atau punya izin untuk diproses."
-            )
-
-st.divider()
-st.caption(
-    "MERONA CLIP AI v0.4 · Whisper Tiny · CPU int8 · Tidak menggunakan subtitle YouTube maupun file SRT/VTT."
-)
+        except Exception as exc:
+            message = str(exc)
+            st.error(f"Proses gagal: {message}")
+            if "Requested format is not available" in message or "Sign in to confirm" in message:
+                st.info(
+                    "YouTube mungkin membatasi akses video ini atau formatnya tidak tersedia untuk server. "
+                    "Coba video publik lain, atau upload file video langsung. Pembaruan EJS/runtime membantu "
+                    "tantangan JavaScript YouTube, tetapi tidak dapat melewati semua pembatasan akun, wilayah, "
+                    "usia, atau video privat."
+                )
+            st.caption("Jika masalah berlanjut, periksa log aplikasi Streamlit untuk detail yt-dlp.")
