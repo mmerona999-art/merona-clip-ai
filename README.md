@@ -1,22 +1,26 @@
-# MERONA CLIP AI v0.3
+# MERONA CLIP AI v0.4
 
-Versi ini mencoba membuat klip secara otomatis setelah tombol **Analisis & buat semua klip otomatis** ditekan.
+Versi 0.4 menganalisis **audio langsung dari video**. Aplikasi tidak mengambil subtitle YouTube dan tidak menyediakan input subtitle SRT/VTT.
 
 ## Fitur
-- Link YouTube atau upload video lokal.
-- Mengambil subtitle YouTube jika tersedia; bisa upload VTT/SRT sendiri.
-- Ranking momen berbasis heuristik teks sederhana.
-- Memilih hingga 3, 5, atau 8 kandidat tanpa memilih timestamp satu per satu.
-- Memotong otomatis menjadi MP4 vertikal 9:16.
-- Preview dan tombol unduh per klip.
+- Input link YouTube atau upload video lokal.
+- Ekstrak audio dari video dengan FFmpeg.
+- Pengenalan percakapan menggunakan Whisper Tiny (CPU, int8).
+- Deteksi otomatis kandidat momen berdasarkan transkripsi audio bertimestamp dan sinyal percakapan.
+- Pilih 3, 5, atau 8 klip.
+- Potong otomatis menjadi MP4 vertikal 9:16.
+- Preview dan tombol unduh setiap klip.
 
 ## Deploy Streamlit
 - Repository: `mmerona999-art/merona-clip-ai`
 - Branch: `main`
 - Main file path: `app.py`
 
+Ganti file `app.py`, `requirements.txt`, dan `README.md` di repository dengan versi dari ZIP ini. `.gitignore` boleh tetap sama.
+
 ## Catatan penting
-- Ranking bukan model AI semantik dan tidak menjamin klip viral.
-- Subtitle harus tersedia atau diunggah sendiri.
-- Unduhan YouTube bisa dibatasi oleh YouTube/akses hosting. Gunakan video yang kamu miliki atau punya izin untuk diproses.
-- Untuk video panjang, proses dapat memerlukan waktu dan ruang penyimpanan. Streamlit Cloud memiliki batas sumber daya.
+- Whisper Tiny mengenali ucapan langsung dari audio. Transkrip internal hanya dipakai untuk memberi timestamp dan menilai kandidat; aplikasi tidak mengunduh atau membaca subtitle YouTube.
+- Pertama kali dijalankan, faster-whisper perlu mengunduh model Whisper Tiny (sekitar puluhan MB). Hosting harus mengizinkan unduhan model.
+- Pemrosesan video 30–90 menit dapat memakan waktu lama dan sumber daya CPU/RAM, terutama pada Streamlit Cloud.
+- Ranking kandidat masih heuristik berbasis transkripsi dan kepadatan percakapan, bukan jaminan viral atau pemahaman video multimodal.
+- Jika YouTube membatasi pengunduhan, unggah file video yang kamu miliki atau punya izin untuk diproses.

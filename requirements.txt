@@ -1,3 +1,4 @@
 streamlit==1.41.1
 yt-dlp
 imageio-ffmpeg
+faster-whisper==1.1.1
